@@ -1,0 +1,28 @@
+# Large media — don't commit test videos
+test_videos/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Model weights / checkpoints
+*.bin
+*.pt
+*.pth
+*.gguf
+*.safetensors
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Virtual environments
+venv/
+env/
+.env
+
+# OS
+.DS_Store
+Thumbs.db

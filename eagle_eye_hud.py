@@ -120,8 +120,8 @@ def gauge_arc(frame, cx, cy, value, top_label, center_val, bot_label, color):
         cv2.ellipse(frame, (cx, cy), (R, R), 0, START, START + filled,
                     color, 1, cv2.LINE_AA)              # filled arc — 1px thin
     putc(frame, center_val,             cx, cy,           FD, FD_LG, color)
-    putc(frame, top_label.upper(),      cx, cy - R - GAP, FS, FS_XS, C['dim'])
-    putc(frame, bot_label[:20].upper(), cx, cy + R + GAP, FS, FS_XS, color)
+    putc(frame, top_label.upper(),      cx, cy - R - GAP, FS, FS_XS, C['white'])
+    putc(frame, bot_label[:20].upper(), cx, cy + R + GAP, FS, FS_XS, C['white'])
 
 
 def gauge_circle(frame, cx, cy, center_val, top_label, bot_label,
@@ -133,8 +133,8 @@ def gauge_circle(frame, cx, cy, center_val, top_label, bot_label,
     cv2.circle(frame, (cx, cy), R,     (52, 52, 52), 1, cv2.LINE_AA)
     cv2.circle(frame, (cx, cy), R - 4, (35, 35, 35), 1, cv2.LINE_AA)
     putc(frame, center_val,             cx, cy,           FD, FD_LG, color)
-    putc(frame, top_label.upper(),      cx, cy - R - GAP, FS, FS_XS, C['dim'])
-    putc(frame, bot_label[:20].upper(), cx, cy + R + GAP, FS, FS_XS, color)
+    putc(frame, top_label.upper(),      cx, cy - R - GAP, FS, FS_XS, C['white'])
+    putc(frame, bot_label[:20].upper(), cx, cy + R + GAP, FS, FS_XS, C['white'])
 
 
 # ── Main HUD ──────────────────────────────────────────────────────────────────
@@ -173,14 +173,10 @@ def draw_hud(frame, data: dict, t: float = 0.0):
                 FD, FD_MD, C['line'], 1, cv2.LINE_AA)
     cv2.putText(frame, ts, (PAD, TY2), FD, FD_MD, C['dim'], 1, cv2.LINE_AA)
 
-    # Top-right: eagle eye icon + branding
+    # Top-right: branding
     brand = 'EAGLE EYE VISION'
     (bw, _), _ = cv2.getTextSize(brand, FD, FD_MD, 1)
-    icon_sz  = 7
-    icon_gap = 6
-    brand_x  = w - bw - PAD
-    draw_eagle_eye_icon(frame, brand_x - icon_sz - icon_gap, TY1 - 3, C['dim'], size=icon_sz)
-    cv2.putText(frame, brand, (brand_x, TY1), FD, FD_MD, C['dim'], 1, cv2.LINE_AA)
+    cv2.putText(frame, brand, (w - bw - PAD, TY1), FD, FD_MD, C['dim'], 1, cv2.LINE_AA)
 
     # Bottom strip — raised 10 px so bottom labels never clip against screen edge
     sy = h - STRIP - 10
@@ -200,25 +196,13 @@ def draw_hud(frame, data: dict, t: float = 0.0):
               bot_label=env,
               color=C['clear'])
 
-    # CENTER: asset identification + hero detection + sub-line
-    det_hero    = det.upper() if det != 'No Detection' else 'NO THREAT DETECTED'
-    sub_line    = f'{det_c * 100:.0f}% CONFIDENCE   {persons:02d} PERSONS'
-    asset_label = f'OUR ASSET  ·  {env.upper()}'
+    # CENTER: location / detection / sub-line
+    det_hero = det.upper() if det != 'No Detection' else 'NO THREAT DETECTED'
+    sub_line = f'{det_c * 100:.0f}% CONFIDENCE   {persons:02d} PERSONS'
 
-    # Measure asset label so we can center [icon + text] as a group
-    (al_w, al_h), _ = cv2.getTextSize(asset_label, FS, FS_XS, 1)
-    ic_sz   = 7
-    ic_gap  = 5
-    group_w = ic_sz * 2 + ic_gap + al_w
-    ic_x    = g2x - group_w // 2 + ic_sz          # icon centre x
-    txt_x   = ic_x + ic_sz + ic_gap                # text left edge x
-
-    draw_asset_icon(frame, ic_x, gy - 22, env, C['dim'], size=ic_sz)
-    cv2.putText(frame, asset_label, (txt_x, gy - 22 + al_h // 2),
-                FS, FS_XS, C['dim'], 1, cv2.LINE_AA)
-
-    putc(frame, det_hero, g2x, gy - 5,  FD, 0.48, acol)
-    putc(frame, sub_line, g2x, gy + 13, FS, FS_XS, C['dim'])
+    putc(frame, f'ASSET:  {env.upper()}', g2x, gy - 22, FS, FS_XS, C['white'])
+    putc(frame, det_hero,    g2x, gy - 5,  FD, 0.48,   acol)
+    putc(frame, sub_line,    g2x, gy + 13, FS, FS_XS,  C['white'])
 
     # RIGHT: alert status circle
     gauge_circle(frame, g3x, gy,

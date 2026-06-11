@@ -54,6 +54,46 @@ C = {
 STATUS_SHORT = {'CLEAR': 'CLR', 'WARNING': 'WRN', 'ALERT': 'ALT'}
 
 
+# ── Icons ─────────────────────────────────────────────────────────────────────
+
+def draw_eagle_eye_icon(frame, cx, cy, color, size=8):
+    """Eagle + targeting reticle: wide ellipse eye, iris ring, pupil, 4 tick marks."""
+    cv2.ellipse(frame, (cx, cy), (size, size // 2), 0, 0, 360, color, 1, cv2.LINE_AA)
+    cv2.circle(frame,  (cx, cy), max(2, size // 3), color, 1, cv2.LINE_AA)
+    cv2.circle(frame,  (cx, cy), 1, color, -1, cv2.LINE_AA)
+    h2, t = size // 2, 3
+    cv2.line(frame, (cx - size - t, cy),   (cx - size - 1, cy),   color, 1)
+    cv2.line(frame, (cx + size + 1, cy),   (cx + size + t, cy),   color, 1)
+    cv2.line(frame, (cx, cy - h2 - t),     (cx, cy - h2 - 1),     color, 1)
+    cv2.line(frame, (cx, cy + h2 + 1),     (cx, cy + h2 + t),     color, 1)
+
+
+def draw_asset_icon(frame, cx, cy, env, color, size=8):
+    """Small pictogram matched to environment type."""
+    env_up = env.upper()
+    if 'TOWER' in env_up or 'CELL' in env_up:
+        # Vertical mast + 3 crossbars widening toward base
+        cv2.line(frame, (cx, cy - size), (cx, cy + size), color, 1)
+        cv2.line(frame, (cx - 2, cy - size // 2), (cx + 2, cy - size // 2), color, 1)
+        cv2.line(frame, (cx - 4, cy),              (cx + 4, cy),              color, 1)
+        cv2.line(frame, (cx - 6, cy + size // 2), (cx + 6, cy + size // 2), color, 1)
+    elif 'POWER' in env_up or 'SUBSTATION' in env_up:
+        # Lightning bolt
+        pts = np.array([[cx + 2, cy - size], [cx - 3, cy - 1],
+                         [cx + 1, cy - 1],   [cx - 2, cy + size]], np.int32)
+        cv2.polylines(frame, [pts], False, color, 1, cv2.LINE_AA)
+    elif 'PERIMETER' in env_up:
+        # Four corner bracket markers (boundary zone)
+        s = size // 2
+        for dx, dy in [(-1, -1), (1, -1), (-1, 1), (1, 1)]:
+            bx, by = cx + dx * size, cy + dy * (size // 2)
+            cv2.line(frame, (bx, by), (bx - dx * s, by), color, 1)
+            cv2.line(frame, (bx, by), (bx, by - dy * s), color, 1)
+    else:
+        cv2.rectangle(frame, (cx - size // 2, cy - size // 2),
+                              (cx + size // 2, cy + size // 2), color, 1)
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def putc(frame, text, cx, cy, font, scale, color, thick=1):
@@ -133,11 +173,14 @@ def draw_hud(frame, data: dict, t: float = 0.0):
                 FD, FD_MD, C['line'], 1, cv2.LINE_AA)
     cv2.putText(frame, ts, (PAD, TY2), FD, FD_MD, C['dim'], 1, cv2.LINE_AA)
 
-    # Top-right: branding
+    # Top-right: eagle eye icon + branding
     brand = 'EAGLE EYE VISION'
     (bw, _), _ = cv2.getTextSize(brand, FD, FD_MD, 1)
-    cv2.putText(frame, brand, (w - bw - PAD, TY1),
-                FD, FD_MD, C['dim'], 1, cv2.LINE_AA)
+    icon_sz  = 7
+    icon_gap = 6
+    brand_x  = w - bw - PAD
+    draw_eagle_eye_icon(frame, brand_x - icon_sz - icon_gap, TY1 - 3, C['dim'], size=icon_sz)
+    cv2.putText(frame, brand, (brand_x, TY1), FD, FD_MD, C['dim'], 1, cv2.LINE_AA)
 
     # Bottom strip — raised 10 px so bottom labels never clip against screen edge
     sy = h - STRIP - 10
@@ -157,11 +200,25 @@ def draw_hud(frame, data: dict, t: float = 0.0):
               bot_label=env,
               color=C['clear'])
 
-    # CENTER: hero detection label — the main message
-    det_hero = det.upper() if det != 'No Detection' else 'NO THREAT DETECTED'
-    sub_line = f'{det_c * 100:.0f}% CONFIDENCE   {persons:02d} PERSONS'
-    putc(frame, det_hero, g2x, gy - 9,  FD, 0.52, acol)
-    putc(frame, sub_line, g2x, gy + 11, FS, FS_XS, C['dim'])
+    # CENTER: asset identification + hero detection + sub-line
+    det_hero    = det.upper() if det != 'No Detection' else 'NO THREAT DETECTED'
+    sub_line    = f'{det_c * 100:.0f}% CONFIDENCE   {persons:02d} PERSONS'
+    asset_label = f'OUR ASSET  ·  {env.upper()}'
+
+    # Measure asset label so we can center [icon + text] as a group
+    (al_w, al_h), _ = cv2.getTextSize(asset_label, FS, FS_XS, 1)
+    ic_sz   = 7
+    ic_gap  = 5
+    group_w = ic_sz * 2 + ic_gap + al_w
+    ic_x    = g2x - group_w // 2 + ic_sz          # icon centre x
+    txt_x   = ic_x + ic_sz + ic_gap                # text left edge x
+
+    draw_asset_icon(frame, ic_x, gy - 22, env, C['dim'], size=ic_sz)
+    cv2.putText(frame, asset_label, (txt_x, gy - 22 + al_h // 2),
+                FS, FS_XS, C['dim'], 1, cv2.LINE_AA)
+
+    putc(frame, det_hero, g2x, gy - 5,  FD, 0.48, acol)
+    putc(frame, sub_line, g2x, gy + 13, FS, FS_XS, C['dim'])
 
     # RIGHT: alert status circle
     gauge_circle(frame, g3x, gy,

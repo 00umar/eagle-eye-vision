@@ -4,10 +4,10 @@ Eagle Eye Vision  ─  Surveillance HUD  v4
 Hardcoded for 12.5-inch screen (1366 × 768).
 
 Run:
-    python eagle_eye_hud.py                          # webcam
-    python eagle_eye_hud.py path/to/video.mp4        # file
-    python eagle_eye_hud.py rtsp://192.168.x.x/...   # IP cam
-    python eagle_eye_hud.py 0 1 video.mp4            # 2-4 cam grid
+    python eagle_eye_hud.py                                    # webcam (mock)
+    python eagle_eye_hud.py path/to/video.mp4                  # file (mock)
+    python eagle_eye_hud.py 0 --api https://xxxx.ngrok.io      # webcam + live AI
+    python eagle_eye_hud.py 0 1 video.mp4                      # 2-4 cam grid
 
 Keys:  Q  quit  |  F  toggle fullscreen
 """
@@ -17,6 +17,12 @@ import numpy as np
 from datetime import datetime
 import argparse
 import time
+import threading
+import base64
+try:
+    import requests
+except ImportError:
+    requests = None
 
 # ── Target display resolution ─────────────────────────────────────────────────
 W = 1280
@@ -196,13 +202,19 @@ def draw_hud(frame, data: dict, t: float = 0.0):
               bot_label=env,
               color=C['clear'])
 
-    # CENTER: location / detection / sub-line
-    det_hero = det.upper() if det != 'No Detection' else 'NO THREAT DETECTED'
-    sub_line = f'{det_c * 100:.0f}% CONFIDENCE   {persons:02d} PERSONS'
-
-    putc(frame, f'ASSET:  {env.upper()}', g2x, gy - 22, FS, FS_XS, C['white'])
-    putc(frame, det_hero,    g2x, gy - 5,  FD, 0.48,   acol)
-    putc(frame, sub_line,    g2x, gy + 13, FS, FS_XS,  C['white'])
+    # CENTER: scanning phase OR normal detection display
+    if data.get('phase') == 'SCANNING':
+        elements = data.get('elements', 0)
+        fac      = env.upper() if env.lower() not in ('unknown', 'scanning') else 'IDENTIFYING ENVIRONMENT...'
+        putc(frame, fac,                          g2x, gy - 22, FS, FS_XS, C['dim'])
+        putc(frame, 'SCANNING ENVIRONMENT...',    g2x, gy - 5,  FD, 0.42,  C['line'])
+        putc(frame, f'{elements} ELEMENTS IDENTIFIED', g2x, gy + 13, FS, FS_XS, C['white'])
+    else:
+        det_hero = det.upper() if det != 'No Detection' else 'NO THREAT DETECTED'
+        sub_line = f'{det_c * 100:.0f}% CONFIDENCE   {persons:02d} PERSONS'
+        putc(frame, f'ASSET:  {env.upper()}', g2x, gy - 22, FS, FS_XS, C['white'])
+        putc(frame, det_hero,    g2x, gy - 5,  FD, 0.48,   acol)
+        putc(frame, sub_line,    g2x, gy + 13, FS, FS_XS,  C['white'])
 
     # RIGHT: alert status circle
     gauge_circle(frame, g3x, gy,
@@ -245,15 +257,60 @@ class MockEngine:
         return dict(self._STATES[idx])
 
 
+# ── Colab AI engine (Option B) ────────────────────────────────────────────────
+
+class ColabEngine:
+    """
+    Sends frames to the Colab API server in a background thread.
+    The HUD display stays smooth regardless of inference latency.
+    """
+    _INFER_INTERVAL = 8.0   # seconds between API calls
+
+    def __init__(self, api_url: str):
+        if requests is None:
+            raise RuntimeError("Install requests:  pip install requests")
+        self._url    = api_url.rstrip('/')
+        self._result = {'phase': 'SCANNING', 'elements': 0, 'facility': 'Unknown'}
+        self._lock   = threading.Lock()
+        self._busy   = False
+        self._last_t = 0.0
+        print(f'[ColabEngine] Connected to {self._url}')
+
+    def infer_async(self, frame):
+        now = time.time()
+        if self._busy or (now - self._last_t) < self._INFER_INTERVAL:
+            return
+        self._busy   = True
+        self._last_t = now
+        threading.Thread(target=self._call, args=(frame.copy(),), daemon=True).start()
+
+    def _call(self, frame):
+        try:
+            _, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            b64    = base64.b64encode(buf.tobytes()).decode()
+            resp   = requests.post(f'{self._url}/infer',
+                                   json={'frame': b64}, timeout=120)
+            with self._lock:
+                self._result = resp.json()
+        except Exception as e:
+            print(f'[ColabEngine] {e}')
+        finally:
+            self._busy = False
+
+    def get(self) -> dict:
+        with self._lock:
+            return dict(self._result)
+
+
 # ── Camera runners ────────────────────────────────────────────────────────────
 
-def run_single(source, camera_id='CAM-01'):
+def run_single(source, camera_id='CAM-01', api_url=None):
     cap = cv2.VideoCapture(source)
     if not cap.isOpened():
         print(f'[Eagle Eye] Cannot open: {source}')
         return
 
-    engine = MockEngine()
+    engine = ColabEngine(api_url) if api_url else MockEngine()
     cv2.namedWindow('Eagle Eye Vision', cv2.WINDOW_NORMAL)
     cv2.setWindowProperty('Eagle Eye Vision', cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
     t = 0.0
@@ -263,8 +320,38 @@ def run_single(source, camera_id='CAM-01'):
             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
             continue
         frame = cv2.resize(frame, (W, H))
-        data = engine.get()
-        data['camera_id'] = camera_id
+
+        if api_url:
+            engine.infer_async(frame)
+            raw   = engine.get()
+            phase = raw.get('phase', 'SCANNING')
+            if phase == 'SCANNING':
+                data = {
+                    'camera_id':   camera_id,
+                    'phase':       'SCANNING',
+                    'environment': raw.get('facility', 'Unknown'),
+                    'elements':    raw.get('elements', 0),
+                    'env_conf':    min(1.0, raw.get('elements', 0) / 20.0),
+                    'detection':   'SCANNING ENVIRONMENT',
+                    'det_conf':    0.0,
+                    'alert_level': 'CLEAR',
+                    'person_count': 0,
+                }
+            else:
+                data = {
+                    'camera_id':   camera_id,
+                    'phase':       'MONITORING',
+                    'environment': raw.get('environment', 'Unknown'),
+                    'env_conf':    0.92,
+                    'detection':   raw.get('detection', 'No Detection'),
+                    'det_conf':    float(raw.get('det_conf', raw.get('confidence', 0.0))),
+                    'alert_level': raw.get('alert_level', 'CLEAR'),
+                    'person_count': int(raw.get('person_count', 0)),
+                }
+        else:
+            data = engine.get()
+            data['camera_id'] = camera_id
+
         draw_hud(frame, data, t)
         t += 0.033
         cv2.imshow('Eagle Eye Vision', frame)
@@ -325,7 +412,8 @@ def run_grid(sources: list):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description='Eagle Eye Vision HUD')
     ap.add_argument('sources', nargs='*', default=['0'])
-    ap.add_argument('--id', default='CAM-01')
+    ap.add_argument('--id',  default='CAM-01', help='Camera ID label')
+    ap.add_argument('--api', default=None,     help='Colab API URL for live AI inference')
     args = ap.parse_args()
 
     srcs = []
@@ -334,6 +422,6 @@ if __name__ == '__main__':
         except: srcs.append(s)
 
     if len(srcs) == 1:
-        run_single(srcs[0], camera_id=args.id)
+        run_single(srcs[0], camera_id=args.id, api_url=args.api)
     else:
         run_grid(srcs)

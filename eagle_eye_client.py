@@ -45,6 +45,13 @@ html, body, [class*="css"] {
     color: #c0d4e0;
 }
 .stApp { background-color: #050a0f; }
+
+/* ── HIDE STREAMLIT CHROME ───────────────────────────────────────────── */
+#MainMenu { visibility: hidden; }
+header[data-testid="stHeader"] { display: none; }
+footer { visibility: hidden; }
+[data-testid="stToolbar"] { display: none; }
+.stDeployButton { display: none; }
 section[data-testid="stSidebar"] { background-color: #040c14; }
 .block-container { padding-top: 1rem; padding-bottom: 2rem; max-width: 1400px; }
 

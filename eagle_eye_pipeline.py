@@ -28,9 +28,24 @@ import sys
 import json
 import time
 import subprocess
+import shutil
+import tempfile
 import numpy as np
 import cv2
 from PIL import Image
+
+# ── Rust core (optional — falls back to Python if binary not found) ───────────
+_RUST_BIN = None
+for _candidate in [
+    os.path.join(os.path.dirname(__file__), "eagle_eye_rust", "target", "release", "eagle_eye_core"),
+    os.path.join(os.path.dirname(__file__), "eagle_eye_rust", "target", "release", "eagle_eye_core.exe"),
+    shutil.which("eagle_eye_core"),
+]:
+    if _candidate and os.path.isfile(_candidate):
+        _RUST_BIN = _candidate
+        break
+
+RUST_AVAILABLE = _RUST_BIN is not None
 
 # ── Args ──────────────────────────────────────────────────────────────────────
 parser = argparse.ArgumentParser(description="Eagle Eye Vision Pipeline")
@@ -156,6 +171,24 @@ def safe_int(v, d=0):
 
 def scene_changed(a, b, thresh=35.0):
     if a is None or b is None: return False
+    if RUST_AVAILABLE:
+        # Save both frames to temp files and let Rust do parallel pixel diff
+        with tempfile.TemporaryDirectory() as td:
+            pa = os.path.join(td, "a.jpg")
+            pb = os.path.join(td, "b.jpg")
+            cv2.imwrite(pa, a)
+            cv2.imwrite(pb, b)
+            try:
+                out = subprocess.check_output(
+                    [_RUST_BIN, "diff-frames", "--a", pa, "--b", pb,
+                     "--threshold", str(thresh)],
+                    stderr=subprocess.DEVNULL
+                )
+                data = json.loads(out)
+                return data["changed"]
+            except Exception:
+                pass
+    # Python fallback
     ga = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY).astype(float)
     gb = cv2.cvtColor(b, cv2.COLOR_BGR2GRAY).astype(float)
     if ga.shape != gb.shape: gb = cv2.resize(gb, (ga.shape[1], ga.shape[0]))
@@ -298,6 +331,36 @@ def save_alert(frame, result, sample_t, ts, video_path, fps, suffix=""):
 
 # ── Main pipeline ─────────────────────────────────────────────────────────────
 print(f"\nOpening: {args.input}")
+print(f"Rust core: {'YES — fast seek + parallel diff' if RUST_AVAILABLE else 'NO — Python fallback'}")
+
+is_live = args.live or args.input.startswith(("rtsp://", "http://", "https://"))
+
+# ── Frame source: Rust seek-based extractor for files, OpenCV for live ────────
+_rust_frames_dir = None
+_rust_frame_list = []  # list of (timestamp_s, path)
+
+if RUST_AVAILABLE and not is_live:
+    # Pre-extract all sample frames in parallel using Rust
+    _rust_frames_dir = tempfile.mkdtemp(prefix="ee_frames_")
+    print(f"[Rust] Pre-extracting frames to {_rust_frames_dir} ...")
+    try:
+        out = subprocess.check_output(
+            [_RUST_BIN, "extract-frames",
+             "--input", args.input,
+             "--outdir", _rust_frames_dir,
+             "--interval", str(args.interval)],
+            stderr=subprocess.DEVNULL
+        )
+        data = json.loads(out)
+        _rust_frame_list = [(e["timestamp_s"], e["path"]) for e in data["frames"]]
+        print(f"[Rust] Extracted {data['total']} frames in {data['elapsed_ms']}ms")
+    except Exception as e:
+        print(f"[Rust] Frame extraction failed ({e}), falling back to OpenCV")
+        _rust_frames_dir = None
+        _rust_frame_list = []
+
+USE_RUST_FRAMES = bool(_rust_frame_list)
+
 cap = cv2.VideoCapture(args.input)
 if not cap.isOpened():
     print(f"ERROR: Cannot open {args.input}")
@@ -305,10 +368,9 @@ if not cap.isOpened():
 
 fps          = cap.get(cv2.CAP_PROP_FPS) or 25.0
 total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-is_live      = args.live or args.input.startswith(("rtsp://", "http://", "https://"))
 duration_s   = total_frames / fps if not is_live else float("inf")
 
-print(f"FPS: {fps:.1f} | Live: {is_live}")
+print(f"FPS: {fps:.1f} | Live: {is_live} | Mode: {'Rust' if USE_RUST_FRAMES else 'Python'}")
 print("=" * 70)
 
 current_context = None
@@ -319,24 +381,32 @@ results         = []
 frame_count     = 0
 last_sample_t   = -args.interval
 
-try:
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            if is_live:
-                print("[Stream] No frame received, retrying...")
-                time.sleep(1)
+def _iter_frames():
+    """Yield (sample_t, frame) — from Rust pre-extracted files or OpenCV loop."""
+    if USE_RUST_FRAMES:
+        for ts, path in _rust_frame_list:
+            frame = cv2.imread(path)
+            if frame is not None:
+                yield ts, frame
+    else:
+        fc = 0
+        last_t = -args.interval
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                if is_live:
+                    time.sleep(1)
+                    continue
+                break
+            fc += 1
+            t = fc / fps
+            if t - last_t < args.interval:
                 continue
-            break
+            last_t = t
+            yield t, frame
 
-        frame_count += 1
-        sample_t = frame_count / fps
-
-        # Sample at the configured interval
-        if sample_t - last_sample_t < args.interval:
-            continue
-        last_sample_t = sample_t
-
+try:
+    for sample_t, frame in _iter_frames():
         ts = f"{int(sample_t // 60):02d}:{int(sample_t % 60):02d}"
 
         # Skip dark frames
@@ -401,6 +471,9 @@ except KeyboardInterrupt:
     print("\nStopped by user.")
 
 cap.release()
+if _rust_frames_dir and os.path.isdir(_rust_frames_dir):
+    import shutil as _shutil
+    _shutil.rmtree(_rust_frames_dir, ignore_errors=True)
 print(f"\n{'='*70}")
 print(f"Done. {len(results)} frames analysed.")
 alerts = [r for r in results if r["alert_level"] in ("WARNING","ALERT")]

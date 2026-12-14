@@ -23,6 +23,18 @@ venv/
 env/
 .env
 
+# Secrets — never commit real keys
+.streamlit/secrets.toml
+
 # OS
 .DS_Store
 Thumbs.db
+
+# Output folders and media
+eagle_eye_alerts/
+eagle_eye_alerts.zip
+*.mp4
+*.MP4
+*.PNG
+*.png
+.claude/
